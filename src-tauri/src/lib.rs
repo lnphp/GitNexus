@@ -408,6 +408,7 @@ fn checkout_remote_branch(
 
 // 在指定仓库目录执行 git 命令，返回 stdout（失败返回 stderr）
 fn run_git_in(repo_path: &str, args: &[&str]) -> Result<String, String> {
+    eprintln!("[git] -C {} {}", repo_path, args.join(" "));
     let output = std::process::Command::new("git")
         .arg("-C")
         .arg(repo_path)
@@ -415,10 +416,13 @@ fn run_git_in(repo_path: &str, args: &[&str]) -> Result<String, String> {
         .output()
         .map_err(|e| format!("无法执行 git: {}", e))?;
     if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        eprintln!("[git] ok: {}", stdout.trim());
+        Ok(stdout)
     } else {
-        let err = String::from_utf8_lossy(&output.stderr);
-        Err(err.trim().to_string())
+        let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        eprintln!("[git] err: {}", err);
+        Err(err)
     }
 }
 
@@ -434,7 +438,41 @@ fn git_fetch(repo_path: String) -> Result<String, String> {
 
 #[tauri::command]
 fn git_push(repo_path: String) -> Result<String, String> {
-    run_git_in(&repo_path, &["push"])
+    // 先尝试普通 push；若当前分支无上游，则用 -u origin <当前分支> 推送（设置上游）
+    match run_git_in(&repo_path, &["push"]) {
+        Ok(out) => Ok(out),
+        Err(err) => {
+            // 检测到"没有配置推送 / no upstream"类错误时，自动设置上游
+            let lower = err.to_lowercase();
+            let no_upstream = lower.contains("no upstream")
+                || lower.contains("没有配置推送")
+                || lower.contains("has no upstream")
+                || lower.contains("set-upstream")
+                || lower.contains("fatal: the current branch");
+            if !no_upstream {
+                return Err(err);
+            }
+            // 获取当前分支名
+            let branch = run_git_in(&repo_path, &["rev-parse", "--abbrev-ref", "HEAD"])
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            if branch.is_empty() || branch == "HEAD" {
+                return Err("无法确定当前分支，请手动指定远程".to_string());
+            }
+            // 检查是否有 origin 远程
+            let remotes = run_git_in(&repo_path, &["remote"]).unwrap_or_default();
+            let remote = if remotes.lines().any(|r| r.trim() == "origin") {
+                "origin".to_string()
+            } else {
+                remotes.lines().next().unwrap_or("").trim().to_string()
+            };
+            if remote.is_empty() {
+                return Err("未配置任何远程仓库（remote），请先 git remote add".to_string());
+            }
+            run_git_in(&repo_path, &["push", "-u", &remote, &branch])
+                .map(|o| format!("{}（已设置上游 {}）", o.trim(), remote))
+        }
+    }
 }
 
 // 提交：可选先暂存全部改动，再用 message 提交
@@ -462,6 +500,32 @@ fn git_create_branch(repo_path: String, name: String, checkout: bool) -> Result<
     } else {
         Ok(format!("已创建分支 {}", name))
     }
+}
+
+// 删除本地分支（强制可选）
+#[tauri::command]
+fn git_delete_branch(repo_path: String, name: String, force: bool) -> Result<String, String> {
+    let mut args = vec!["branch".to_string(), "-d".to_string()];
+    if force { args[1] = "-D".into(); }
+    args.push(name.clone());
+    run_git_in(&repo_path, &args.iter().map(|s| s.as_str()).collect::<Vec<_>>())?;
+    Ok(format!("已删除分支 {}", name))
+}
+
+// 重命名本地分支（old -> new）
+#[tauri::command]
+fn git_rename_branch(repo_path: String, old_name: String, new_name: String) -> Result<String, String> {
+    if new_name.trim().is_empty() {
+        return Err("新分支名不能为空".to_string());
+    }
+    run_git_in(&repo_path, &["branch", "-m", &old_name, &new_name])?;
+    Ok(format!("已将 {} 重命名为 {}", old_name, new_name))
+}
+
+// 合并指定分支到当前分支
+#[tauri::command]
+fn git_merge_branch(repo_path: String, branch: String) -> Result<String, String> {
+    run_git_in(&repo_path, &["merge", "--no-edit", &branch])
 }
 
 // 创建标签
@@ -791,7 +855,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![greet, get_commits, get_branches, checkout_branch, checkout_remote_branch, get_tags, get_commit_files, get_file_diff, get_file_versions, git_pull, git_fetch, git_push, git_commit, git_create_branch, git_create_tag, git_stash, git_stash_pop, git_status, git_stage, git_unstage, get_working_versions, git_discard, git_remove_untracked, reveal_in_manager, get_git_user, get_current_branch, ai_chat, git_stash_list, git_stash_apply, git_stash_drop])
+        .invoke_handler(tauri::generate_handler![greet, get_commits, get_branches, checkout_branch, checkout_remote_branch, get_tags, get_commit_files, get_file_diff, get_file_versions, git_pull, git_fetch, git_push, git_commit, git_create_branch, git_create_tag, git_stash, git_stash_pop, git_status, git_stage, git_unstage, get_working_versions, git_discard, git_remove_untracked, reveal_in_manager, get_git_user, get_current_branch, ai_chat, git_stash_list, git_stash_apply, git_stash_drop, git_delete_branch, git_rename_branch, git_merge_branch])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

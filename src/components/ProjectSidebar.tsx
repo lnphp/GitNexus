@@ -3,7 +3,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useProjectStore, type Project } from '@/store/useProjectStore';
 import type { Branch, Tag } from '@/types/git';
-import { FolderOpen, Plus, Trash2, GitBranch, GitFork, TagIcon, Check, ArrowUp, ArrowDown } from 'lucide-react';
+import { FolderOpen, Plus, Trash2, GitBranch, GitFork, TagIcon, Check, ArrowUp, ArrowDown, GitMerge, Copy, Pencil, CornerDownRight } from 'lucide-react';
+import ContextMenu, { type MenuItem } from '@/components/ContextMenu';
 
 interface ProjectSidebarProps {
   onProjectSelect: (project: Project) => void;
@@ -36,6 +37,9 @@ export default function ProjectSidebar({ onProjectSelect, onBranchSwitch, refres
   const [remoteCollapsed, setRemoteCollapsed] = useState(true);
   const [tagsCollapsed, setTagsCollapsed] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
+  const [branchMenu, setBranchMenu] = useState<{ x: number; y: number; name: string; isHead: boolean } | null>(null);
+  const [renameTarget, setRenameTarget] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState('');
   const [projectWidth, setProjectWidth] = useState(224);
   const [branchWidth, setBranchWidth] = useState(224);
   const resizingRef = useRef<{ startX: number; startWidth: number; setter: (w: number) => void; min: number; max: number } | null>(null);
@@ -218,6 +222,111 @@ export default function ProjectSidebar({ onProjectSelect, onBranchSwitch, refres
     } catch (err) {
       console.error('Failed to checkout remote branch:', err);
     }
+  }
+
+  async function reloadBranchList() {
+    if (!selectedProject) return;
+    try {
+      const result = await invoke<Branch[]>('get_branches', { repoPath: selectedProject.path });
+      setBranches(result);
+      onBranchSwitch?.();
+    } catch (err) {
+      console.error('Failed to reload branches:', err);
+    }
+  }
+
+  async function confirmRename() {
+    if (!selectedProject || !renameTarget) return;
+    const newName = renameValue.trim();
+    if (!newName || newName === renameTarget) {
+      setRenameTarget(null);
+      return;
+    }
+    try {
+      await invoke('git_rename_branch', { repoPath: selectedProject.path, oldName: renameTarget, newName });
+      setRenameTarget(null);
+      await reloadBranchList();
+    } catch (err) {
+      console.error('Failed to rename branch:', err);
+      window.alert(`重命名失败: ${err}`);
+    }
+  }
+
+  function buildBranchMenuItems(): MenuItem[] {
+    if (!branchMenu) return [];
+    const { name, isHead } = branchMenu;
+    const items: MenuItem[] = [];
+
+    if (!isHead) {
+      items.push({
+        label: '检出（切换到此分支）',
+        icon: <CornerDownRight className="h-3.5 w-3.5" />,
+        onClick: () => handleLocalBranchClick(name),
+      });
+      items.push({
+        label: '合并到当前分支',
+        icon: <GitMerge className="h-3.5 w-3.5" />,
+        onClick: async () => {
+          if (!selectedProject) return;
+          if (!window.confirm(`确定将 ${name} 合并到当前分支吗？`)) return;
+          try {
+            await invoke('git_merge_branch', { repoPath: selectedProject.path, branch: name });
+            await reloadBranchList();
+          } catch (err) {
+            window.alert(`合并失败: ${err}`);
+          }
+        },
+      });
+      items.push({ separator: true });
+      items.push({
+        label: '重命名',
+        icon: <Pencil className="h-3.5 w-3.5" />,
+        onClick: () => {
+          setRenameValue(name);
+          setRenameTarget(name);
+        },
+      });
+      items.push({
+        label: '删除',
+        icon: <Trash2 className="h-3.5 w-3.5" />,
+        danger: true,
+        onClick: async () => {
+          if (!selectedProject) return;
+          const force = window.confirm(`删除分支 ${name}？\n点击“确定”强制删除（-D），“取消”则不操作。`);
+          if (!force) return;
+          try {
+            await invoke('git_delete_branch', { repoPath: selectedProject.path, name, force: true });
+            await reloadBranchList();
+          } catch (err) {
+            window.alert(`删除失败: ${err}`);
+          }
+        },
+      });
+    } else {
+      items.push({
+        label: '当前分支（已检出）',
+        icon: <Check className="h-3.5 w-3.5" />,
+        disabled: true,
+      });
+      items.push({ separator: true });
+      items.push({
+        label: '重命名',
+        icon: <Pencil className="h-3.5 w-3.5" />,
+        onClick: () => {
+          setRenameValue(name);
+          setRenameTarget(name);
+        },
+      });
+    }
+
+    items.push({ separator: true });
+    items.push({
+      label: '复制分支名',
+      icon: <Copy className="h-3.5 w-3.5" />,
+      onClick: () => navigator.clipboard.writeText(name).catch(() => {}),
+    });
+
+    return items;
   }
 
   return (
@@ -405,12 +514,16 @@ export default function ProjectSidebar({ onProjectSelect, onBranchSwitch, refres
                       <div
                         key={branch.name}
                         onClick={() => !branch.is_head && handleLocalBranchClick(branch.name)}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          setBranchMenu({ x: e.clientX, y: e.clientY, name: branch.name, isHead: branch.is_head });
+                        }}
                         className={`flex items-center gap-2 px-4 py-1.5 text-sm cursor-pointer select-none ${
                           branch.is_head
                             ? 'text-blue-600 dark:text-blue-400 font-medium bg-blue-50 dark:bg-blue-900/20'
                             : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800'
                         }`}
-                        title={branch.is_head ? '当前分支' : '点击切换到此分支'}
+                        title={branch.is_head ? '当前分支（右键更多操作）' : '点击切换；右键更多操作'}
                       >
                         <GitBranch className="h-3 w-3 flex-shrink-0" />
                         <span className="truncate" title={branch.name}>{branch.name}</span>
@@ -626,6 +739,41 @@ export default function ProjectSidebar({ onProjectSelect, onBranchSwitch, refres
                 className="px-4 py-2 text-sm text-white bg-blue-600 rounded-md hover:bg-blue-700 transition-colors"
               >
                 检出
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 本地分支右键菜单 */}
+      {branchMenu && (
+        <ContextMenu
+          x={branchMenu.x}
+          y={branchMenu.y}
+          items={buildBranchMenuItems()}
+          onClose={() => setBranchMenu(null)}
+        />
+      )}
+
+      {/* 重命名分支弹框 */}
+      {renameTarget && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+          <div className="bg-white dark:bg-gray-800 rounded-lg shadow-xl p-6 max-w-sm w-full mx-4">
+            <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">重命名分支</h3>
+            <input
+              type="text"
+              value={renameValue}
+              autoFocus
+              onChange={(e) => setRenameValue(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && confirmRename()}
+              className="w-full px-3 py-2 text-sm font-mono border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            <div className="flex justify-end gap-3 mt-6">
+              <button onClick={() => setRenameTarget(null)} className="px-4 py-2 text-sm text-gray-700 dark:text-gray-300 bg-gray-100 dark:bg-gray-700 rounded-md hover:bg-gray-200 dark:hover:bg-gray-600">
+                取消
+              </button>
+              <button onClick={confirmRename} className="px-4 py-2 text-sm text-white bg-blue-600 rounded-md hover:bg-blue-700">
+                重命名
               </button>
             </div>
           </div>

@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useProjectStore, type Project } from '@/store/useProjectStore';
-import type { Commit } from '@/types/git';
+import type { Commit, Branch, StatusFile } from '@/types/git';
 import {
   Loader2, GitBranch, GitFork, GitPullRequest, GitMerge, Upload,
   Tag as TagIcon, Archive, RefreshCw, FolderOpen, Settings,
@@ -22,6 +22,9 @@ function App() {
   const [selectedCommit, setSelectedCommit] = useState<Commit | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorExpanded, setErrorExpanded] = useState(false);
+  const [aheadBehind, setAheadBehind] = useState<{ ahead: number; behind: number }>({ ahead: 0, behind: 0 });
+  const [dirtyCount, setDirtyCount] = useState(0);
   const [actionRunning, setActionRunning] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [refreshSignal, setRefreshSignal] = useState(0);
@@ -66,7 +69,31 @@ function App() {
     }
 
     loadCommits();
+    loadRepoStatus();
   }, [selectedProjectId, projects]);
+
+  // 加载 ahead/behind 和工作区改动文件数
+  async function loadRepoStatus() {
+    const selectedProject = projects.find((p) => p.id === selectedProjectId);
+    if (!selectedProject) {
+      setAheadBehind({ ahead: 0, behind: 0 });
+      setDirtyCount(0);
+      return;
+    }
+    try {
+      const branches = await invoke<Branch[]>('get_branches', { repoPath: selectedProject.path });
+      const head = branches.find((b) => b.is_head && !b.is_remote);
+      setAheadBehind(head ? { ahead: head.ahead, behind: head.behind } : { ahead: 0, behind: 0 });
+    } catch {
+      setAheadBehind({ ahead: 0, behind: 0 });
+    }
+    try {
+      const files = await invoke<StatusFile[]>('git_status', { repoPath: selectedProject.path });
+      setDirtyCount(files.length);
+    } catch {
+      setDirtyCount(0);
+    }
+  }
 
   function handleProjectSelect(_project: Project) {
     // 项目切换时清空当前状态
@@ -106,12 +133,17 @@ function App() {
     setActionRunning(label);
     setStatus(null);
     setError(null);
+    setErrorExpanded(false);
+    console.log(`[GitNexus] ${label} 开始`, { command, repoPath: selectedProject.path });
     try {
       const out = await invoke<string>(command, { repoPath: selectedProject.path });
+      console.log(`[GitNexus] ${label} 成功:`, out);
       setStatus(out.trim() || `${label}完成`);
       await reloadCommits();
+      await loadRepoStatus();
       setRefreshSignal((n) => n + 1);
     } catch (err) {
+      console.error(`[GitNexus] ${label} 失败:`, err);
       setError(`${label}失败: ${err}`);
     } finally {
       setActionRunning(null);
@@ -135,10 +167,10 @@ function App() {
 
         {/* 操作按钮 */}
         <ToolbarButton icon={<RefreshCw className="h-4 w-4" />} label="获取" onClick={() => handleGitAction('git_fetch', '获取')} disabled={!selectedProject || !!actionRunning} loading={actionRunning === '获取'} />
-        <ToolbarButton icon={<GitPullRequest className="h-4 w-4" />} label="拉取" onClick={() => handleGitAction('git_pull', '拉取')} disabled={!selectedProject || !!actionRunning} loading={actionRunning === '拉取'} />
-        <ToolbarButton icon={<Upload className="h-4 w-4" />} label="推送" onClick={() => handleGitAction('git_push', '推送')} disabled={!selectedProject || !!actionRunning} loading={actionRunning === '推送'} />
+        <ToolbarButton icon={<GitPullRequest className="h-4 w-4" />} label="拉取" onClick={() => handleGitAction('git_pull', '拉取')} disabled={!selectedProject || !!actionRunning} loading={actionRunning === '拉取'} badge={aheadBehind.behind} badgeColor="red" />
+        <ToolbarButton icon={<Upload className="h-4 w-4" />} label="推送" onClick={() => handleGitAction('git_push', '推送')} disabled={!selectedProject || !!actionRunning} loading={actionRunning === '推送'} badge={aheadBehind.ahead} badgeColor="green" />
         <div className="w-px h-6 bg-gray-200 dark:bg-gray-700 mx-1" />
-        <ToolbarButton icon={<GitMerge className="h-4 w-4" />} label="提交" onClick={() => setCommitMode(true)} disabled={!selectedProject} />
+        <ToolbarButton icon={<GitMerge className="h-4 w-4" />} label="提交" onClick={() => setCommitMode(true)} disabled={!selectedProject} badge={dirtyCount} badgeColor="blue" />
         <ToolbarButton icon={<GitBranch className="h-4 w-4" />} label="分支" onClick={() => setDialog('branch')} disabled={!selectedProject} />
         <ToolbarButton icon={<TagIcon className="h-4 w-4" />} label="标签" onClick={() => setDialog('tag')} disabled={!selectedProject} />
         <ToolbarButton icon={<Archive className="h-4 w-4" />} label="贮藏" onClick={() => setStashOpen(true)} disabled={!selectedProject} />
@@ -170,8 +202,16 @@ function App() {
         )}
 
         {error && (
-          <div className="flex-shrink-0 ml-2 px-2 py-1 text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/20 rounded-md border border-red-200 dark:border-red-800 truncate max-w-[200px]" title={error}>
-            {error}
+          <div
+            onClick={() => setErrorExpanded((v) => !v)}
+            className="flex-shrink-0 ml-2 px-2 py-1 text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/20 rounded-md border border-red-200 dark:border-red-800 cursor-pointer max-w-[420px]"
+            title="点击展开/收起完整信息"
+          >
+            {errorExpanded ? (
+              <pre className="whitespace-pre-wrap break-all max-h-40 overflow-y-auto font-sans">{error}</pre>
+            ) : (
+              <span className="truncate inline-block max-w-[400px] align-middle">{error}</span>
+            )}
           </div>
         )}
       </div>
@@ -198,6 +238,7 @@ function App() {
                 if (result.ok) {
                   setStatus(result.message);
                   await reloadCommits();
+                  await loadRepoStatus();
                   setRefreshSignal((n) => n + 1);
                 } else {
                   setError(result.message);
@@ -301,6 +342,7 @@ function App() {
           onClose={() => setStashOpen(false)}
           onChanged={async () => {
             await reloadCommits();
+            await loadRepoStatus();
             setRefreshSignal((n) => n + 1);
           }}
         />
@@ -315,13 +357,23 @@ function ToolbarButton({
   onClick,
   disabled,
   loading,
+  badge,
+  badgeColor = 'blue',
 }: {
   icon: React.ReactNode;
   label: string;
   onClick?: () => void;
   disabled?: boolean;
   loading?: boolean;
+  badge?: number;
+  badgeColor?: 'blue' | 'red' | 'green';
 }) {
+  const badgeCls =
+    badgeColor === 'red'
+      ? 'bg-red-500 text-white'
+      : badgeColor === 'green'
+        ? 'bg-green-500 text-white'
+        : 'bg-blue-500 text-white';
   return (
     <button
       title={label}
@@ -331,6 +383,9 @@ function ToolbarButton({
     >
       {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : icon}
       <span className="hidden sm:inline">{label}</span>
+      {badge !== undefined && badge > 0 && (
+        <span className={`ml-0.5 px-1.5 py-0.5 text-[10px] font-bold rounded-full ${badgeCls}`}>{badge}</span>
+      )}
     </button>
   );
 }
