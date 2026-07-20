@@ -14,9 +14,11 @@ import GitActionDialog, { type GitActionType } from '@/components/GitActionDialo
 import CommitView from '@/components/CommitView';
 import SettingsView from '@/components/SettingsView';
 import StashManagerDialog from '@/components/StashManagerDialog';
+import { useLogStore } from '@/store/useLogStore';
 
 function App() {
   const { selectedProjectId, projects, loadProjects } = useProjectStore();
+  const { addLog } = useLogStore();
 
   const [commits, setCommits] = useState<Commit[]>([]);
   const [selectedCommit, setSelectedCommit] = useState<Commit | null>(null);
@@ -134,17 +136,22 @@ function App() {
     setStatus(null);
     setError(null);
     setErrorExpanded(false);
+    addLog('info', label, `开始执行 ${label}…`);
     console.log(`[GitNexus] ${label} 开始`, { command, repoPath: selectedProject.path });
     try {
       const out = await invoke<string>(command, { repoPath: selectedProject.path });
       console.log(`[GitNexus] ${label} 成功:`, out);
-      setStatus(out.trim() || `${label}完成`);
+      const msg = out.trim() || `${label}完成`;
+      setStatus(msg);
+      addLog('success', label, msg);
       await reloadCommits();
       await loadRepoStatus();
       setRefreshSignal((n) => n + 1);
     } catch (err) {
       console.error(`[GitNexus] ${label} 失败:`, err);
-      setError(`${label}失败: ${err}`);
+      const msg = `${label}失败: ${err}`;
+      setError(msg);
+      addLog('error', label, msg);
     } finally {
       setActionRunning(null);
     }
@@ -237,11 +244,13 @@ function App() {
                 setCommitMode(false);
                 if (result.ok) {
                   setStatus(result.message);
+                  addLog('success', '提交', result.message);
                   await reloadCommits();
                   await loadRepoStatus();
                   setRefreshSignal((n) => n + 1);
                 } else {
                   setError(result.message);
+                  addLog('error', '提交', result.message);
                 }
               }}
             />
@@ -326,10 +335,12 @@ function App() {
             setDialog(null);
             if (result.ok) {
               setStatus(result.message);
+              addLog('success', dialog, result.message);
               await reloadCommits();
               setRefreshSignal((n) => n + 1);
             } else {
               setError(result.message);
+              addLog('error', dialog, result.message);
             }
           }}
         />

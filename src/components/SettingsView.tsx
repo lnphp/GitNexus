@@ -1,13 +1,14 @@
 import { useState, useEffect } from 'react';
 import { useSettingsStore, type AiProvider, type CommitLanguage, type CommitStyle } from '@/store/useSettingsStore';
+import { useLogStore } from '@/store/useLogStore';
 import { testAiConnection } from '@/lib/ai';
-import { X, Settings, Sparkles, Info, Eye, EyeOff, Loader2 } from 'lucide-react';
+import { X, Settings, Sparkles, Info, Eye, EyeOff, Loader2, ScrollText, Trash2 } from 'lucide-react';
 
 interface SettingsViewProps {
   onClose: () => void;
 }
 
-type Section = 'general' | 'ai-commit' | 'about';
+type Section = 'general' | 'ai-commit' | 'logs' | 'about';
 
 const PROVIDERS: { value: AiProvider; label: string }[] = [
   { value: 'openai', label: 'OpenAI' },
@@ -48,6 +49,7 @@ const inputCls =
 
 export default function SettingsView({ onClose }: SettingsViewProps) {
   const { aiCommit, loadSettings, updateAiCommit, resetAiCommit } = useSettingsStore();
+  const { logs, clearLogs } = useLogStore();
   const [section, setSection] = useState<Section>('ai-commit');
   const [showKey, setShowKey] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -101,6 +103,7 @@ export default function SettingsView({ onClose }: SettingsViewProps) {
           {[
             { key: 'general' as Section, label: '通用', icon: <Settings className="h-4 w-4" /> },
             { key: 'ai-commit' as Section, label: 'AI Commit', icon: <Sparkles className="h-4 w-4" /> },
+            { key: 'logs' as Section, label: '操作日志', icon: <ScrollText className="h-4 w-4" /> },
             { key: 'about' as Section, label: '关于', icon: <Info className="h-4 w-4" /> },
           ].map((item) => (
             <button
@@ -322,6 +325,57 @@ export default function SettingsView({ onClose }: SettingsViewProps) {
               通用设置（开发中）
             </div>
           </div>
+        )}
+
+        {section === 'logs' && (
+          <>
+            <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-800 flex items-center gap-2 flex-shrink-0">
+              <ScrollText className="h-5 w-5 text-blue-500" />
+              <h3 className="text-base font-semibold text-gray-900 dark:text-white">操作日志</h3>
+              <span className="text-xs text-gray-400">({logs.length})</span>
+              {logs.length > 0 && (
+                <button
+                  onClick={clearLogs}
+                  className="ml-auto px-2.5 py-1 text-xs text-red-600 dark:text-red-400 border border-red-300 dark:border-red-700 rounded-md hover:bg-red-50 dark:hover:bg-red-900/20 flex items-center gap-1"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  清空
+                </button>
+              )}
+            </div>
+            <div className="flex-1 overflow-y-auto px-6 py-4">
+              {logs.length === 0 ? (
+                <div className="text-center py-10 text-sm text-gray-400">
+                  <ScrollText className="h-10 w-10 mx-auto mb-2 text-gray-300" />
+                  暂无操作记录
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {logs.map((log) => {
+                    const color =
+                      log.type === 'success'
+                        ? 'text-green-600 dark:text-green-400'
+                        : log.type === 'error'
+                          ? 'text-red-600 dark:text-red-400'
+                          : 'text-gray-600 dark:text-gray-400';
+                    const dot =
+                      log.type === 'success' ? 'bg-green-500' : log.type === 'error' ? 'bg-red-500' : 'bg-gray-400';
+                    return (
+                      <div
+                        key={log.id}
+                        className={`flex items-start gap-2 py-2 px-3 rounded-md bg-gray-50 dark:bg-gray-800/60 text-xs ${color}`}
+                      >
+                        <span className={`mt-1 w-2 h-2 rounded-full flex-shrink-0 ${dot}`} />
+                        <span className="font-mono text-gray-400 dark:text-gray-500 flex-shrink-0">{log.time}</span>
+                        <span className="font-medium flex-shrink-0">[{log.action}]</span>
+                        <span className="break-all min-w-0">{log.message}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </>
         )}
 
         {section === 'about' && (
