@@ -128,6 +128,19 @@ function App() {
     await reloadCommits();
   }
 
+  // 静默刷新提交（不触发全屏 loading，避免操作后界面闪烁）
+  async function silentReloadCommits() {
+    const selectedProject = projects.find((p) => p.id === selectedProjectId);
+    if (!selectedProject) return;
+    try {
+      const result = await invoke<Commit[]>('get_commits', { repoPath: selectedProject.path, limit: 50 });
+      setCommits(result);
+      setSelectedCommit(result.length > 0 ? result[0] : null);
+    } catch (err) {
+      console.error('Silent reload failed:', err);
+    }
+  }
+
   async function handleGitAction(command: 'git_pull' | 'git_fetch' | 'git_push', label: string) {
     const selectedProject = projects.find((p) => p.id === selectedProjectId);
     if (!selectedProject) return;
@@ -144,8 +157,8 @@ function App() {
       const msg = out.trim() || `${label}完成`;
       setStatus(msg);
       addLog('success', label, msg);
-      await reloadCommits();
-      await loadRepoStatus();
+      // 并行静默刷新，避免界面闪烁
+      await Promise.all([silentReloadCommits(), loadRepoStatus()]);
       setRefreshSignal((n) => n + 1);
     } catch (err) {
       console.error(`[GitNexus] ${label} 失败:`, err);

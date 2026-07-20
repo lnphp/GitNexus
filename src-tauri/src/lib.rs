@@ -427,17 +427,22 @@ fn run_git_in(repo_path: &str, args: &[&str]) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn git_pull(repo_path: String) -> Result<String, String> {
-    run_git_in(&repo_path, &["pull", "--no-edit", "--autostash"])
+async fn git_pull(repo_path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        run_git_in(&repo_path, &["pull", "--no-edit", "--autostash"])
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn git_fetch(repo_path: String) -> Result<String, String> {
-    run_git_in(&repo_path, &["fetch", "--all", "--prune"])
+async fn git_fetch(repo_path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        run_git_in(&repo_path, &["fetch", "--all", "--prune"])
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn git_push(repo_path: String) -> Result<String, String> {
+async fn git_push(repo_path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
     // 先尝试普通 push；若当前分支无上游，则用 -u origin <当前分支> 推送（设置上游）
     match run_git_in(&repo_path, &["push"]) {
         Ok(out) => Ok(out),
@@ -473,6 +478,7 @@ fn git_push(repo_path: String) -> Result<String, String> {
                 .map(|o| format!("{}（已设置上游 {}）", o.trim(), remote))
         }
     }
+    }).await.map_err(|e| e.to_string())?
 }
 
 // 提交：可选先暂存全部改动，再用 message 提交
